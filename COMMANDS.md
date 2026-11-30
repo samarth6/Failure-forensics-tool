@@ -15,7 +15,7 @@ The commands are listed in the order you would normally use them.
 
 | Command | What it does |
 |---|---|
-| `python -m ffx corpus generate [--seed 7]` | Writes the 220 synthetic claim documents, each with an answer key, to `data/corpus.json`. The same seed always gives the same corpus. |
+| `python -m ffx corpus generate [--seed 7] [--per-mode 6] [--clean 12]` | Writes the synthetic claim documents, each with an answer key, to `data/corpus.json`: the first 12 clean controls and the first 6 of each of the other 13 failure conditions (90 documents). Document ids are the same as in the full corpus. `--per-mode 0` writes all 220. The same seed always gives the same corpus. |
 | `python -m ffx corpus stats` | Shows distributions: failure conditions, designed pressure points, categories, channels and document lengths. |
 
 ## Phases 1–2: run the traced pipeline

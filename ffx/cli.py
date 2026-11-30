@@ -93,11 +93,17 @@ def doctor() -> None:
 
 
 @corpus_app.command("generate")
-def corpus_generate(seed: int = typer.Option(7, help="RNG seed; same seed, same corpus.")) -> None:
-    """Write the 220-document synthetic benchmark to data/corpus.json."""
-    from ffx.corpus.generate import generate_corpus, save_corpus
+def corpus_generate(
+    seed: int = typer.Option(7, help="RNG seed; same seed, same corpus."),
+    per_mode: int = typer.Option(
+        6, "--per-mode", help="Keep the first N documents of each failure condition (ids unchanged). 0 keeps all 220."
+    ),
+    clean: int = typer.Option(12, "--clean", help="Clean control documents to keep; they measure false alarms."),
+) -> None:
+    """Write the synthetic benchmark to data/corpus.json: 12 clean + 6 per condition (90) by default."""
+    from ffx.corpus.generate import generate_corpus, save_corpus, select_per_mode
 
-    docs = generate_corpus(seed=seed)
+    docs = select_per_mode(generate_corpus(seed=seed), per_mode, clean=clean)
     path = save_corpus(docs)
     _out(f"wrote {len(docs)} documents to {path}")
     _print_corpus_stats(docs)

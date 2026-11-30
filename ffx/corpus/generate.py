@@ -1,4 +1,6 @@
-"""Build the 220-document synthetic benchmark corpus.
+"""Build the synthetic benchmark corpus: 220 documents, of which ``corpus generate``
+keeps 12 clean controls and 6 per failure condition (90) by default - see
+:func:`select_per_mode`.
 
 Deterministic for a given seed, so the corpus is reproducible and can be committed.
 The first 50 documents intentionally preserve the original development corpus: historical
@@ -108,6 +110,29 @@ def generate_corpus(seed: int = 7, mix: Optional[dict[FailureMode, int]] = None)
     expansion_rng = random.Random(seed ^ 0x5F3759DF)
     expansion = _generate_partition(expansion_rng, EXPANSION_MIX, start_index=len(legacy) + 1)
     return legacy + expansion
+
+
+def select_per_mode(
+    docs: list[CorpusDocument], per_mode: int, *, clean: Optional[int] = None
+) -> list[CorpusDocument]:
+    """The first ``per_mode`` documents of each failure condition, in doc_id order, and
+    the first ``clean`` clean controls (default ``per_mode``). Clean controls are what
+    measure false alarms, so they are worth more than one condition's share.
+
+    Ids are kept, not renumbered: a doc_id must mean the same document everywhere, so
+    stored traces and eval cases (doc_002, doc_005, doc_009, ...) stay valid and the
+    full corpus can be restored at any time with ``corpus generate --per-mode 0``.
+    """
+    if per_mode <= 0:
+        return docs
+    limit = {FailureMode.CLEAN: clean if clean is not None else per_mode}
+    taken: dict[FailureMode, int] = {}
+    out: list[CorpusDocument] = []
+    for doc in sorted(docs, key=lambda d: d.document.doc_id):
+        if taken.get(doc.failure_mode, 0) < limit.get(doc.failure_mode, per_mode):
+            taken[doc.failure_mode] = taken.get(doc.failure_mode, 0) + 1
+            out.append(doc)
+    return out
 
 
 def save_corpus(docs: list[CorpusDocument], path: Optional[Path] = None) -> Path:
