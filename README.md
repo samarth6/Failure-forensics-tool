@@ -58,7 +58,7 @@ flowchart LR
 | 4. Explorer | FastAPI and React Flow: a node graph coloured by role; received / produced / should-have-produced diff; human flagging | `ffx/api.py`, `web/` |
 | 5. Evals | Confirmed flags become step-level eval cases; regression matrix (fixed / regressed / failing); failure analytics, MTTR and calibration | `ffx/evals/` |
 
-The corpus is 220 synthetic claim documents across 14 injected conditions, such as decoy
+The corpus is 90 synthetic claim documents: 12 clean controls and 6 for each of 13 injected conditions, such as decoy
 policy numbers, OCR garble, conflicting dates, context-window overflow and off-domain
 receipts. Each document has an answer key. The conditions *invite* failure; whether the
 model actually fails is observed, never scripted. **The documents are synthetic; the
@@ -180,7 +180,7 @@ configuration change.
 ## Results
 
 > **Status:** measured so far on a small smoke run of 3 diagnosed traces. The full
-> 220-document run is pending, and this section will be replaced with its numbers.
+> 90-document run is pending, and this section will be replaced with its numbers.
 
 | Measure | So far | Against |
 |---|---|---|
@@ -197,11 +197,36 @@ seconds, needs a measured manual baseline, not an assumed one. Record yours with
 re-runs actually calling the model, takes minutes, not milliseconds. Both numbers belong
 in this table.
 
-**Early calibration signal.** On the 12 spans measured so far, steps where the model
-reported confidence 5/5 failed 67% of the time, against 17% at 4/5. The model's
-self-reported confidence looks *inversely* related to correctness, which is exactly why
-the tool records it but barely weights it. This is too small a sample to claim; the full
-run will settle it.
+### Finding: self-reported confidence doesn't predict correctness
+
+> **Preliminary.** 12 spans from 3 diagnosed traces. The full corpus run will confirm or
+> overturn this.
+
+Every step reports a 1–5 confidence. Here is how often each level failed, as judged by
+corpus ground truth:
+
+| Self-reported confidence | Spans | Failed |
+|---|---|---|
+| 4/5 | 6 | 1 (17%) |
+| 5/5 | 6 | 4 (67%) |
+| 1–3/5 | 0 | — |
+
+The model never reported below 4. When it reported 5/5 it was wrong *more* often than
+at 4/5.
+
+**Example: doc_002, a fresh run with the current prompts.** Classification returned
+severity `low` and queue `fast_track` at confidence **5**. Its rationale was "reported
+amount under 5,000", but the claim was **$9,800**. The prompt's own rule makes that
+`medium` / `standard`, and so does the answer key. The model misread the threshold and
+was fully sure of itself.
+
+**Why it matters.** You can't use the model's confidence to decide when to trust an
+output or when to send it to a person. The tool records confidence but doesn't use it to
+assign blame. Root causes come from deterministic per-step checks, and each one is
+verified with a counterfactual re-run.
+
+Measure it with `python -m ffx analytics report`, under the calibration section. It
+compares self-reported confidence with the steps that actually failed.
 
 ---
 
@@ -238,7 +263,7 @@ ollama pull llama3.2:3b
 ollama serve                      # leave running in its own terminal
 
 python -m ffx doctor              # checks Ollama and any judge keys
-python -m ffx corpus generate     # 220 documents + answer keys
+python -m ffx corpus generate     # 90 documents (12 clean + 6 per condition) + answer keys
 python -m ffx run --limit 10      # trace 10 documents
 python -m ffx diagnose            # root causes, verified by counterfactual
 python -m ffx explain <trace_id>  # one diagnosis in full

@@ -8,3 +8,4 @@ web/node_modules/
 web/dist/
 .env
 .claude/
+run_log.txt

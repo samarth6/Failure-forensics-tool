@@ -53,7 +53,7 @@ from ffx.analyzer.signals import deterministic_signals
 from ffx.analyzer.taxonomy import CATEGORY_LABELS, categorize, signal_severity_mass
 from ffx.config import Settings, get_settings
 from ffx.models import STEP_ORDER, AnswerKey, FailureCategory, RawDocument, StepName
-from ffx.tracing.span import Signal, SignalSeverity, Span, Trace, TraceStatus
+from ffx.tracing.span import Signal, SignalSeverity, Span, Trace, TraceStatus, is_infrastructure_error
 from ffx.tracing.store import TraceStore
 
 FAIL_THRESHOLD = 0.6
@@ -522,7 +522,7 @@ class Analyzer:
 def _infrastructure_failure(trace: Trace) -> str:
     """The model-server error that stopped ``trace``, or "" if it completed normally."""
     for span in trace.spans:
-        if span.error is not None and span.error.type == "LLMTransportError":
+        if is_infrastructure_error(span.error):
             return f"{span.step_name.value}: {span.error.message[:160]}"
     return ""
 

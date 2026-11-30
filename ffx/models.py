@@ -79,6 +79,37 @@ class ClaimCategory(str, Enum):
     UNKNOWN = "unknown"
 
 
+# The peril taxonomy, written down once. The extraction prompt is built from these
+# definitions, the category_consistency check reads PERIL_CATEGORIES, and
+# tests/test_corpus.py holds the corpus answer keys to the same mapping.
+# Liability comes first: it is about who is claiming, the others about the cause.
+PERIL_DEFINITIONS: dict[Peril, str] = {
+    Peril.LIABILITY: "someone other than the insured was injured or suffered a loss and is "
+    "seeking compensation from the insured",
+    Peril.COLLISION: "the insured's own vehicle crashed or was hit",
+    Peril.THEFT: "the insured's property was stolen or broken into",
+    Peril.FIRE: "fire or smoke damaged the insured's property",
+    Peril.WATER: "escaping water, a leak or a flood damaged the insured's property",
+    Peril.WIND: "a storm or high winds damaged the insured's property",
+    Peril.OTHER: "the insured suffered a loss that none of the above describes",
+    Peril.UNKNOWN: "the document does not report a loss",
+}
+
+# Which claim categories each peril allows. "other" and "unknown" say nothing about a
+# vehicle, so they allow anything except auto.
+_NOT_AUTO = {ClaimCategory.PROPERTY, ClaimCategory.LIABILITY, ClaimCategory.HEALTH, ClaimCategory.UNKNOWN}
+PERIL_CATEGORIES: dict[Peril, set[ClaimCategory]] = {
+    Peril.LIABILITY: {ClaimCategory.LIABILITY},
+    Peril.COLLISION: {ClaimCategory.AUTO},
+    Peril.THEFT: {ClaimCategory.PROPERTY},
+    Peril.FIRE: {ClaimCategory.PROPERTY},
+    Peril.WATER: {ClaimCategory.PROPERTY},
+    Peril.WIND: {ClaimCategory.PROPERTY},
+    Peril.OTHER: _NOT_AUTO,
+    Peril.UNKNOWN: _NOT_AUTO,
+}
+
+
 class Severity(str, Enum):
     LOW = "low"
     MEDIUM = "medium"
@@ -263,7 +294,7 @@ class ClaimFields(BaseModel):
     date_of_loss: str = Field(default="", description="Date the loss occurred as YYYY-MM-DD, or empty string.")
     reported_amount: str = Field(default="", description="Amount claimed, digits only e.g. 4500.00, or empty.")
     loss_location: str = Field(default="", description="Where the loss occurred, or empty string.")
-    peril: Peril = Field(default=Peril.UNKNOWN, description="The cause of loss.")
+    peril: Peril = Field(default=Peril.UNKNOWN, description="The kind of loss, as defined in the peril rules.")
 
 
 class ExtractionResult(BaseModel):

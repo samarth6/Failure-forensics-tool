@@ -19,8 +19,11 @@ from typing import Callable
 
 from pydantic import BaseModel, Field
 
+from ffx.analyzer.signals import expected_severity
 from ffx.llm.schema import describe, strict_schema
 from ffx.models import (
+    PERIL_CATEGORIES,
+    PERIL_DEFINITIONS,
     ClaimFields,
     ClassificationResult,
     DocType,
@@ -71,10 +74,30 @@ def intake_prompt(doc: RawDocument) -> str:
         "they are often the only place the claimant's name appears. They are not boilerplate.\n"
         "2. detected_doc_type: claim_notice if someone is reporting an insurance loss, "
         "otherwise the closest other type, or unknown.\n"
-        "3. quality_flags: any problems you notice with the document.\n"
+        "3. quality_flags: only flag a problem you can point to in the text; otherwise leave "
+        "the list empty.\n"
+        "   ocr_noise: garbled characters or broken words from scanning.\n"
+        "   truncated: the document stops mid-sentence or is visibly cut off.\n"
+        "   multi_document: more than one claim or letter in the same document.\n"
+        "   non_english: at least one whole sentence written in a language other than English. "
+        "Names of people or places from other countries, and date or currency formats, are "
+        "NOT a reason to use this flag.\n"
+        "   very_short: too little text to identify the claim.\n"
+        "   verbose: long padding or unrelated text around the claim.\n"
         "4. confidence: 1-5.\n\n"
         f"OUTPUT FIELDS:\n{describe(strict_schema(IntakeResult))}\n\n"
         f"DOCUMENT (received via {doc.channel.value}):\n<<<\n{doc.source_text}\n>>>\n"
+    )
+
+
+def _peril_rule() -> str:
+    """The peril definitions from the shared taxonomy, worded neutrally: no example is
+    taken from the corpus, so the ambiguous_peril documents still test the rule."""
+    lines = "".join(f"  {peril.value}: {text}.\n" for peril, text in PERIL_DEFINITIONS.items())
+    return (
+        "- peril: choose the one definition below that matches. If more than one seems to "
+        "fit, decide by who is claiming: a claim by someone other than the insured is "
+        "liability.\n" + lines
     )
 
 
@@ -87,6 +110,9 @@ def extraction_prompt(intake: IntakeResult) -> str:
         "- policy_number is the policy covering THIS loss.\n"
         "- date_of_loss is when the loss happened, formatted YYYY-MM-DD.\n"
         "- reported_amount is the amount being claimed, digits only with two decimals, e.g. 4500.00.\n"
+        # doc_003, doc_009: a customer injured in the insured's shop was given peril
+        # "other" - the prompt named the perils but never said what they mean.
+        f"{_peril_rule()}"
         "- For every field you fill in, add an evidence entry with the same value and a "
         "source_quote copied EXACTLY, character for character, from the document.\n"
         "- List any field you could not find in missing_fields.\n\n"
@@ -95,7 +121,31 @@ def extraction_prompt(intake: IntakeResult) -> str:
     )
 
 
+def _category_rule() -> str:
+    """peril -> allowed claim_category, grouped, from the shared taxonomy."""
+    groups: dict[frozenset, list[str]] = {}
+    for peril, cats in PERIL_CATEGORIES.items():
+        groups.setdefault(frozenset(c.value for c in cats), []).append(peril.value)
+    rules = "; ".join(f"{', '.join(perils)} -> {' or '.join(sorted(cats))}" for cats, perils in groups.items())
+    return f"   Follow the peril: {rules}.\n"
+
+
 def classification_prompt(inp: ClassificationInput) -> str:
+    # The severity band is a pure number comparison, so code does it. llama3.2:3b got
+    # 4 of 10 amounts wrong at the band edges however the rule was worded (doc_002:
+    # 9,800 -> "low, under 5,000"). The same rule is the severity_consistency check.
+    band = expected_severity(inp.fields.reported_amount or "")
+    if band:
+        severity_rule = (
+            f"severity: {band}. This was computed by code from reported_amount "
+            f"({inp.fields.reported_amount}) using the bands low below 5,000; medium 5,000 to "
+            "below 25,000; high 25,000 to below 100,000; critical 100,000 or more. Use it as given.\n"
+        )
+    else:
+        severity_rule = (
+            "severity: no amount was extracted, so judge it from the description: low for "
+            "minor losses, medium for typical ones, high or critical for major damage or injury.\n"
+        )
     return (
         "TASK: You are the CLASSIFICATION step. Decide how this claim should be handled, "
         "using ONLY the extracted data below.\n"
@@ -103,10 +153,12 @@ def classification_prompt(inp: ClassificationInput) -> str:
         "belongings; liability when a third party was injured or suffered loss and is "
         "claiming against the insured; health for medical treatment; unknown if this is "
         "not an insurance claim.\n"
-        "severity by amount claimed: low under 5,000; medium 5,000 to 25,000; high 25,000 "
-        "to 100,000; critical over 100,000.\n"
-        "routing_queue: fast_track for low severity with complete information; standard "
-        "for typical claims; complex for high or critical severity; siu_referral if the "
+        # doc_001, doc_005: peril "theft" was classified auto although nothing in the input
+        # mentions a vehicle. Built from the taxonomy the category_consistency check reads.
+        f"{_category_rule()}"
+        f"{severity_rule}"
+        "routing_queue: fast_track only for low severity with complete information; standard "
+        "for medium severity; complex for high or critical severity; siu_referral if the "
         "information is inconsistent or suspicious.\n\n"
         f"OUTPUT FIELDS:\n{describe(strict_schema(ClassificationResult))}\n\n"
         f"EXTRACTED DATA:\n{inp.model_dump_json(indent=2)}\n"
@@ -196,6 +248,10 @@ def pipeline_version() -> str:
             intake_prompt(probe_doc),
             extraction_prompt(probe_intake),
             classification_prompt(ClassificationInput(doc_type=DocType.UNKNOWN, fields=probe_fields)),
+            # The prompt has a second branch when an amount is present; fingerprint it too.
+            classification_prompt(
+                ClassificationInput(doc_type=DocType.UNKNOWN, fields=ClaimFields(reported_amount="1000.00"))
+            ),
             summarization_prompt(SummarizationInput(fields=probe_fields, classification=probe_cls)),
             *[str(spec.max_tokens) for spec in STEPS.values()],
         ]

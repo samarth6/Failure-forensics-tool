@@ -26,6 +26,7 @@ from ffx.evals.cases import EvalCase, check_all
 from ffx.evals.generate import load_cases
 from ffx.pipeline.runner import PipelineRunner, build_pipeline_llm
 from ffx.pipeline.steps import STEPS, pipeline_version
+from ffx.tracing.span import is_infrastructure_error
 from ffx.tracing.store import TraceStore
 from ffx.tracing.tracer import StepFailed, Tracer
 
@@ -64,7 +65,7 @@ class EvalRunner:
                 pass  # recorded on the span; a step that produces nothing fails produces_output
         span = trace.spans[-1]
 
-        if span.error is not None and span.error.type == "LLMTransportError":
+        if is_infrastructure_error(span.error):
             # The model server failed: says nothing about the prompt. Never count it as a regression.
             outcome, assertions = ERROR, []
         else:

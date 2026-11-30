@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field
 
 from ffx.analyzer.grounding import FIELD_KINDS, FieldKind, ground, values_equal
 from ffx.models import AnswerKey, FailureCategory, StepName
-from ffx.tracing.span import SpanStatus, Trace
+from ffx.analyzer.signals import prompt_overflowed
+from ffx.tracing.span import SpanStatus, Trace, is_infrastructure_error, is_model_abort
 
 KEY_FIELDS = ["claimant_name", "policy_number", "claim_number", "date_of_loss", "reported_amount"]
 
@@ -42,12 +43,16 @@ def label(trace: Trace, key: AnswerKey) -> TruthLabel:
 
     for span in trace.spans:
         if span.status == SpanStatus.ERROR and not span.spliced:
-            infra = span.error is not None and span.error.type == "LLMTransportError"
-            fail(
-                span.step_name,
-                FailureCategory.INFRASTRUCTURE_ERROR if infra else FailureCategory.PROMPT_FAILURE,
-                f"{span.step_name.value} {'hit a model-server failure' if infra else 'produced no valid output'}",
-            )
+            if is_infrastructure_error(span.error):
+                fail(span.step_name, FailureCategory.INFRASTRUCTURE_ERROR, f"{span.step_name.value} hit a model-server failure")
+            elif is_model_abort(span.error) and prompt_overflowed(span):
+                fail(
+                    span.step_name,
+                    FailureCategory.CONTEXT_LOSS,
+                    f"{span.step_name.value} got stuck on a prompt longer than the context window",
+                )
+            else:
+                fail(span.step_name, FailureCategory.PROMPT_FAILURE, f"{span.step_name.value} produced no valid output")
 
     intake = trace.span(StepName.INTAKE)
     lost_at_intake: set[str] = set()
@@ -67,8 +72,11 @@ def label(trace: Trace, key: AnswerKey) -> TruthLabel:
 
     extraction = trace.span(StepName.EXTRACTION)
     peril_ok = True
+    amount_ok = False
     if extraction is not None and extraction.output_payload:
         fields = extraction.output_payload.get("fields", {})
+        amount = (fields.get("reported_amount") or "").strip()
+        amount_ok = bool(amount) and values_equal(amount, key.reported_amount, FIELD_KINDS["reported_amount"])
         for field in KEY_FIELDS:
             if field in lost_at_intake:
                 continue  # extraction could not have got it right
@@ -90,6 +98,12 @@ def label(trace: Trace, key: AnswerKey) -> TruthLabel:
         got = classification.output_payload.get("claim_category")
         if got != key.claim_category.value:
             fail(StepName.CLASSIFICATION, FailureCategory.MISCLASSIFICATION, f"category={got}, truth {key.claim_category.value}")
+    # Severity is judged only when classification was handed the right amount; a wrong
+    # amount is extraction's fault and is already recorded there.
+    if classification is not None and classification.output_payload and amount_ok and not classification.spliced:
+        sev = classification.output_payload.get("severity")
+        if sev != key.severity.value:
+            fail(StepName.CLASSIFICATION, FailureCategory.MISCLASSIFICATION, f"severity={sev}, truth {key.severity.value}")
 
     if not failures:
         return TruthLabel(is_failure=False)

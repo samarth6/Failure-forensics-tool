@@ -34,9 +34,17 @@ from ffx.analyzer.grounding import (
     quote_grounding,
     values_equal,
 )
-from ffx.config import Settings
-from ffx.models import FailureCategory, Peril, StepName
-from ffx.tracing.span import Signal, SignalKind, SignalSeverity, Span, SpanStatus
+from ffx.config import Settings, get_settings
+from ffx.models import PERIL_CATEGORIES, FailureCategory, Peril, StepName
+from ffx.tracing.span import (
+    Signal,
+    SignalKind,
+    SignalSeverity,
+    Span,
+    SpanStatus,
+    is_infrastructure_error,
+    is_model_abort,
+)
 
 SEVERITY_WEIGHT = {SignalSeverity.CRITICAL: 1.0, SignalSeverity.WARN: 0.5, SignalSeverity.INFO: 0.25}
 SELF_REPORT_WEIGHT = 0.15
@@ -75,7 +83,21 @@ def make_signal(
 
 
 def schema_signal(span: Span) -> Signal:
-    if span.status == SpanStatus.ERROR and span.error and span.error.type == "LLMTransportError":
+    if span.status == SpanStatus.ERROR and is_model_abort(span.error):
+        # The model, not the server, failed: it got stuck (typically repeating itself on
+        # an over-long input) until Ollama aborted it. Score 0.2 rather than 0 on purpose:
+        # when the prompt also overflowed the context window, that critical signal
+        # (score 0.1) must outweigh this one, because the overflow is the cause and the
+        # loop only the symptom. Without an overflow this signal decides the category.
+        return make_signal(
+            "degenerate_output",
+            passed=False,
+            score=0.2,
+            severity=SignalSeverity.CRITICAL,
+            detail=f"the model got stuck and the server aborted it: {span.error.message[:200]}",
+            implicates=FailureCategory.PROMPT_FAILURE,
+        )
+    if span.status == SpanStatus.ERROR and is_infrastructure_error(span.error):
         return make_signal(
             "infrastructure",
             passed=False,
@@ -123,17 +145,29 @@ def self_confidence_signal(span: Span) -> Optional[Signal]:
     )
 
 
-def context_signals(span: Span, settings: Settings) -> list[Signal]:
-    meta = span.input_payload.get("_meta", {}) if isinstance(span.input_payload, dict) else {}
+def _context_budget(span: Span, settings: Settings) -> tuple[int, int]:
+    """(num_ctx, estimated prompt tokens). Works for errored spans too: they have no
+    ``_meta``, so the prompt length stands in."""
+    meta = (span.input_payload.get("_meta") or {}) if isinstance(span.input_payload, dict) else {}
     num_ctx = int(meta.get("num_ctx") or settings.num_ctx)
     prompt_chars = int(meta.get("prompt_chars") or len(span.prompt))
-    est_tokens = int(prompt_chars / 3.6)
+    return num_ctx, int(prompt_chars / 3.6)
+
+
+def prompt_overflowed(span: Span, settings: Optional[Settings] = None) -> bool:
+    """Ollama silently truncates an over-long prompt. prompt_eval_count pinned at the
+    window size, or a prompt that plainly cannot fit, means the step never saw all of
+    its input - regardless of how confident its output looks."""
+    num_ctx, est_tokens = _context_budget(span, settings or get_settings())
+    return span.tokens_in >= num_ctx - 64 or est_tokens > num_ctx
+
+
+def context_signals(span: Span, settings: Settings) -> list[Signal]:
+    meta = (span.input_payload.get("_meta") or {}) if isinstance(span.input_payload, dict) else {}
+    num_ctx, est_tokens = _context_budget(span, settings)
     out: list[Signal] = []
 
-    # Ollama silently truncates an over-long prompt. prompt_eval_count pinned at the
-    # window size, or a prompt that plainly cannot fit, means the step never saw all
-    # of its input - regardless of how confident its output looks.
-    overflowed = span.tokens_in >= num_ctx - 64 or est_tokens > num_ctx
+    overflowed = prompt_overflowed(span, settings)
     if overflowed:
         out.append(
             make_signal(
@@ -294,7 +328,78 @@ def intake_signals(span: Span) -> list[Signal]:
         out.append(
             make_signal("doc_type_consistency", passed=True, score=1.0, detail=f"{doc_type}, {claim_words} claim terms")
         )
+
+    flag_signal = non_english_flag_signal(source, span.output_payload.get("quality_flags") or [])
+    if flag_signal:
+        out.append(flag_signal)
     return out
+
+
+# Function words that do not occur in ordinary English text. A surname or a place name
+# from another country contains none of them; a sentence in that language contains
+# several. Words that are also English ("me", "die", "pour", "police") are left out.
+FOREIGN_FUNCTION_WORDS = {
+    "Spanish": {"el", "los", "las", "mi", "es", "del", "que", "por", "una", "un", "en", "con",
+                "tuvimos", "llamo", "reclamo", "poliza", "siniestro", "numero", "danos", "dolares"},
+    "French": {"je", "le", "les", "est", "une", "nous", "avec", "mon", "ma", "mes", "sinistre", "j'ai"},
+    "German": {"ich", "und", "der", "das", "ist", "mein", "meine", "wir", "nicht", "schaden", "habe"},
+    "Portuguese": {"meu", "minha", "não", "nao", "seguro", "sinistro", "tivemos", "uma"},
+}
+MIN_FOREIGN_WORDS = 3
+
+
+def foreign_language_evidence(text: str) -> tuple[Optional[str], list[str]]:
+    """The language with the most distinct function words in ``text``, if it has enough
+    to mean a real sentence in that language rather than a name or a date format."""
+    words = set(re.findall(r"[a-zà-ÿ']+", text.casefold()))
+    best, hits = None, []
+    for language, vocab in FOREIGN_FUNCTION_WORDS.items():
+        found = sorted(words & vocab)
+        if len(found) > len(hits):
+            best, hits = language, found
+    if len(hits) < MIN_FOREIGN_WORDS:
+        return None, hits
+    return best, hits
+
+
+def non_english_flag_signal(source: str, flags: list[str]) -> Optional[Signal]:
+    """Is intake's ``non_english`` flag backed by an actual non-English sentence?
+
+    Informational only (weight 0): nothing downstream reads quality flags, so a wrong
+    one must never turn a healthy step red. It exists to measure how often the model
+    mis-flags, e.g. a Polish surname or a dd/mm/yyyy date read as "non-English".
+    """
+    language, hits = foreign_language_evidence(source)
+    flagged = "non_english" in flags
+    if not flagged and language is None:
+        return None
+    info = dict(severity=SignalSeverity.INFO, weight=0.0, evidence={"language": language, "words": hits})
+    if flagged and language is None:
+        return make_signal(
+            "non_english_flag",
+            passed=False,
+            score=0.0,
+            detail="flagged non_english, but the text has no sentence in another language"
+            + (f" (only {', '.join(hits)})" if hits else "")
+            + ". Informational, not scored.",
+            **info,
+        )
+    if not flagged:
+        return make_signal(
+            "non_english_flag",
+            passed=False,
+            score=0.0,
+            detail=f"text contains {language} ({', '.join(hits[:6])}) but non_english was not flagged. "
+            "Informational, not scored.",
+            **info,
+        )
+    return make_signal(
+        "non_english_flag",
+        passed=True,
+        score=1.0,
+        detail=f"non_english backed by {language} words: {', '.join(hits[:6])}",
+        **info,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -488,14 +593,7 @@ def _peril_signals(chosen: str, text: str) -> list[Signal]:
 # no vehicle field, so nothing it *receives* can justify "auto" - and every check here
 # judges a step against its own input. (Observed: a home burglary of jewellery, a
 # laptop and bicycles classified as auto, then summarised as "theft of his vehicle".)
-PERIL_TO_CATEGORIES = {
-    "fire": {"property"},
-    "water": {"property"},
-    "wind": {"property"},
-    "theft": {"property"},
-    "collision": {"auto"},
-    "liability": {"liability"},
-}
+PERIL_TO_CATEGORIES = {p.value: {c.value for c in cats} for p, cats in PERIL_CATEGORIES.items()}
 SEVERITY_ORDER = ["low", "medium", "high", "critical"]
 
 
@@ -550,8 +648,8 @@ def classification_signals(span: Span) -> list[Signal]:
                 make_signal(
                     "severity_consistency",
                     passed=False,
-                    score=0.5 if gap == 1 else 0.2,
-                    severity=SignalSeverity.WARN if gap == 1 else SignalSeverity.CRITICAL,
+                    score=0.4 if gap == 1 else 0.2,
+                    severity=SignalSeverity.CRITICAL,
                     detail=f"severity {severity!r} but amount {fields.get('reported_amount')} implies {exp_sev!r}",
                     implicates=FailureCategory.MISCLASSIFICATION,
                     correction={"severity": exp_sev},
@@ -570,6 +668,19 @@ def classification_signals(span: Span) -> list[Signal]:
                 detail=f"fast_track routing for a {severity}-severity claim",
                 implicates=FailureCategory.MISCLASSIFICATION,
                 correction={"routing_queue": "complex"},
+            )
+        )
+    elif routing == "fast_track" and exp_sev not in (None, "low"):
+        # Judged against the amount, not the step's own (possibly wrong) severity.
+        out.append(
+            make_signal(
+                "routing_consistency",
+                passed=False,
+                score=0.5,
+                severity=SignalSeverity.WARN,
+                detail=f"fast_track routing but amount {fields.get('reported_amount')} implies {exp_sev!r} severity",
+                implicates=FailureCategory.MISCLASSIFICATION,
+                correction={"routing_queue": "standard" if exp_sev == "medium" else "complex"},
             )
         )
     elif routing == "fast_track" and not fields.get("policy_number"):

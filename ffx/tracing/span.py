@@ -87,6 +87,25 @@ class SpanError(BaseModel):
     message: str
 
 
+# Ollama reports some *model* failures as HTTP 500s. The server is fine; the model got
+# stuck (e.g. repeating itself on an over-long input until Ollama aborts it).
+MODEL_ABORT_MARKERS = ("token repeat limit",)
+
+
+def is_model_abort(error: Optional[SpanError]) -> bool:
+    """A server-reported error that is really the model failing, not the server."""
+    return (
+        error is not None
+        and error.type == "LLMTransportError"
+        and any(marker in error.message.casefold() for marker in MODEL_ABORT_MARKERS)
+    )
+
+
+def is_infrastructure_error(error: Optional[SpanError]) -> bool:
+    """The model server or provider failed: says nothing about the pipeline."""
+    return error is not None and error.type == "LLMTransportError" and not is_model_abort(error)
+
+
 class Span(BaseModel):
     span_id: str = Field(default_factory=lambda: new_id("span"))
     trace_id: str
