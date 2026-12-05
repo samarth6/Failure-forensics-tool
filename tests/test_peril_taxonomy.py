@@ -7,7 +7,7 @@ then turned "other" into "auto" without any check noticing.
 
 from ffx.analyzer.signals import classification_signals
 from ffx.corpus.generate import generate_corpus
-from ffx.models import PERIL_DEFINITIONS, ClaimFields, DocType, FailureMode, IntakeResult, Peril, StepName
+from ffx.models import PERIL_CATEGORIES, PERIL_DEFINITIONS, ClaimFields, DocType, FailureMode, IntakeResult, Peril, StepName
 from ffx.pipeline.steps import ClassificationInput, classification_prompt, extraction_prompt
 
 from tests.test_diagnose import build_trace
@@ -42,6 +42,17 @@ def test_classification_is_told_the_rule_the_check_enforces():
     prompt = classification_prompt(ClassificationInput(doc_type=DocType.CLAIM_NOTICE, fields=ClaimFields(peril="other")))
     assert "other, unknown -> health or liability or property or unknown" in prompt
     assert "collision -> auto" in prompt
+
+
+def test_single_category_peril_is_decided_by_code():
+    # doc_003: peril liability, rule stated twice, model still answered auto.
+    for peril, cats in PERIL_CATEGORIES.items():
+        prompt = classification_prompt(ClassificationInput(doc_type=DocType.CLAIM_NOTICE, fields=ClaimFields(peril=peril)))
+        if len(cats) == 1:
+            assert f"claim_category: {next(iter(cats)).value}. This was decided by code" in prompt
+            assert "Follow the peril" not in prompt
+        else:
+            assert "decided by code from peril" not in prompt
 
 
 def _category_signal(peril, category):

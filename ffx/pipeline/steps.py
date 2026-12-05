@@ -41,9 +41,6 @@ SYSTEM_PROMPT = (
 )
 
 
-# --------------------------------------------------------------------------
-# Composite inputs for the later steps
-# --------------------------------------------------------------------------
 
 
 class ClassificationInput(BaseModel):
@@ -58,9 +55,6 @@ class SummarizationInput(BaseModel):
     classification: ClassificationResult
 
 
-# --------------------------------------------------------------------------
-# Prompts
-# --------------------------------------------------------------------------
 
 
 def intake_prompt(doc: RawDocument) -> str:
@@ -146,16 +140,30 @@ def classification_prompt(inp: ClassificationInput) -> str:
             "severity: no amount was extracted, so judge it from the description: low for "
             "minor losses, medium for typical ones, high or critical for major damage or injury.\n"
         )
+    # doc_003: peril "liability" was classified auto although the prompt said
+    # "liability -> liability". Where the peril allows one category it is a lookup, so
+    # code does it, like the severity band. Same table as the category_consistency check.
+    allowed = PERIL_CATEGORIES.get(inp.fields.peril, set())
+    if len(allowed) == 1:
+        (category,) = allowed
+        category_rule = (
+            f"claim_category: {category.value}. This was decided by code from peril "
+            f"({inp.fields.peril.value}). Use it as given.\n"
+        )
+    else:
+        category_rule = (
+            "claim_category: auto for vehicle damage; property for damage to buildings or "
+            "belongings; liability when a third party was injured or suffered loss and is "
+            "claiming against the insured; health for medical treatment; unknown if this is "
+            "not an insurance claim.\n"
+            # doc_001, doc_005: peril "theft" was classified auto although nothing in the
+            # input mentions a vehicle.
+            f"{_category_rule()}"
+        )
     return (
         "TASK: You are the CLASSIFICATION step. Decide how this claim should be handled, "
         "using ONLY the extracted data below.\n"
-        "claim_category: auto for vehicle damage; property for damage to buildings or "
-        "belongings; liability when a third party was injured or suffered loss and is "
-        "claiming against the insured; health for medical treatment; unknown if this is "
-        "not an insurance claim.\n"
-        # doc_001, doc_005: peril "theft" was classified auto although nothing in the input
-        # mentions a vehicle. Built from the taxonomy the category_consistency check reads.
-        f"{_category_rule()}"
+        f"{category_rule}"
         f"{severity_rule}"
         "routing_queue: fast_track only for low severity with complete information; standard "
         "for medium severity; complex for high or critical severity; siu_referral if the "
@@ -248,9 +256,12 @@ def pipeline_version() -> str:
             intake_prompt(probe_doc),
             extraction_prompt(probe_intake),
             classification_prompt(ClassificationInput(doc_type=DocType.UNKNOWN, fields=probe_fields)),
-            # The prompt has a second branch when an amount is present; fingerprint it too.
+            # The prompt has a second branch when an amount is present, and a third when the
+            # peril fixes the category; fingerprint them too.
             classification_prompt(
-                ClassificationInput(doc_type=DocType.UNKNOWN, fields=ClaimFields(reported_amount="1000.00"))
+                ClassificationInput(
+                    doc_type=DocType.UNKNOWN, fields=ClaimFields(reported_amount="1000.00", peril="liability")
+                )
             ),
             summarization_prompt(SummarizationInput(fields=probe_fields, classification=probe_cls)),
             *[str(spec.max_tokens) for spec in STEPS.values()],
