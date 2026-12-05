@@ -24,7 +24,7 @@ from ffx.llm.ollama_client import OllamaClient
 from ffx.llm.repair import complete_typed
 from ffx.llm.replay import ReplayCache
 from ffx.models import STEP_ORDER, CorpusDocument, RawDocument, StepName, dump
-from ffx.pipeline.steps import STEPS, SYSTEM_PROMPT, build_input, pipeline_version
+from ffx.pipeline.steps import STEPS, SYSTEM_PROMPT, build_input, pipeline_version, restore_dropped_lines
 from ffx.tracing.span import Span, SpanStatus, Trace
 from ffx.tracing.store import TraceStore
 from ffx.tracing.tracer import StepFailed, Tracer
@@ -64,6 +64,12 @@ class PipelineRunner:
                 max_tokens=spec.max_tokens,
                 max_repair_attempts=self.settings.max_repair_attempts,
             )
+            # Before record(), so the span stores the restored text; raw_response keeps
+            # the model's own answer.
+            if step == StepName.INTAKE and outcome.parsed is not None:
+                outcome.parsed.normalized_text = restore_dropped_lines(
+                    step_input.source_text, outcome.parsed.normalized_text
+                )
             rec.record(
                 outcome,
                 prompt=prompt,

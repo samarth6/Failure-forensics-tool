@@ -84,6 +84,21 @@ def intake_prompt(doc: RawDocument) -> str:
     )
 
 
+def restore_dropped_lines(source: str, normalized: str) -> str:
+    """Copy back the subject line and the signature if intake dropped them."""
+    # doc_004, doc_012: the prompt says to keep both, and llama3.2:3b dropped the only
+    # line naming the claimant.
+    lines = [line.strip() for line in source.splitlines() if line.strip()]
+    if not lines:
+        return normalized
+    if lines[0].startswith("Subject:") and lines[0] not in normalized:
+        normalized = f"{lines[0]}\n{normalized}"
+    # A short last line is a signature; a long one is body text (a cut-off paragraph).
+    if len(lines[-1].split()) <= 4 and lines[-1] not in normalized:
+        normalized = f"{normalized}\n{lines[-1]}"
+    return normalized
+
+
 def _peril_rule() -> str:
     """The peril definitions from the shared taxonomy, worded neutrally: no example is
     taken from the corpus, so the ambiguous_peril documents still test the rule."""

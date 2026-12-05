@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 def utcnow() -> datetime:
@@ -295,6 +295,12 @@ class ClaimFields(BaseModel):
     reported_amount: str = Field(default="", description="Amount claimed, digits only e.g. 4500.00, or empty.")
     loss_location: str = Field(default="", description="Where the loss occurred, or empty string.")
     peril: Peril = Field(default=Peril.UNKNOWN, description="The kind of loss, as defined in the peril rules.")
+
+    @field_validator("claimant_name", "policy_number", "claim_number", "date_of_loss", "reported_amount", "loss_location")
+    @classmethod
+    def _placeholder_is_blank(cls, value: str) -> str:
+        """llama3.2:3b writes the word "empty" when told to use an empty string."""
+        return "" if value.strip().lower() == "empty" else value
 
 
 class ExtractionResult(BaseModel):
