@@ -1,5 +1,7 @@
 # Failure Forensics Tool
 
+[![CI](https://github.com/samarth6/Failure-forensics-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/samarth6/Failure-forensics-tool/actions/workflows/ci.yml)
+
 When a multi-step AI pipeline gives a wrong answer, the step where you *notice* the error
 is rarely the step that *caused* it. This tool traces every step of a pipeline, works out
 which step broke first, **proves it** by re-running the pipeline from a corrected step, and
@@ -82,7 +84,7 @@ failures are real.**
 | CLI | **Typer** | `python -m ffx ...` commands |
 | Frontend | **React 19**, **TypeScript 5**, **Vite 7** | The trace explorer |
 | Graph | **React Flow** (`@xyflow/react` 12) | The pipeline node graph, coloured by each step's role in the failure |
-| Tests | **pytest** + FastAPI `TestClient` | 85 tests, with no model or network needed |
+| Tests | **pytest** + FastAPI `TestClient` | Runs with no model or network |
 
 There's no paid API anywhere: inference is local, and the judge uses free tiers.
 
@@ -310,7 +312,7 @@ use.
 python -m pytest -q
 ```
 
-85 tests, no model and no network needed. They cover:
+The tests need no model and no network. They cover:
 - the grounding ladder
 - root-cause maths on hand-built traces, including a regression test for the real
   doc_005 chain
