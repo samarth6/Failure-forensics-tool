@@ -181,12 +181,12 @@ class FailureMode(str, Enum):
 
 
 class FailureCategory(str, Enum):
-    """The diagnosis taxonomy (brief Phase 3).
+    """The diagnosis taxonomy.
 
-    The brief's five categories plus one: ``SUMMARY_HALLUCINATION``. None of the original
-    five describes a summarizer asserting a fact its input does not contain, and filing
-    that under "Extraction Hallucination" would name the wrong step - the one thing a
-    forensics tool must not do.
+    Five core categories plus two: ``SUMMARY_HALLUCINATION`` and ``INFRASTRUCTURE_ERROR``.
+    None of the five describes a summarizer asserting a fact its input does not contain,
+    and filing that under "Extraction Hallucination" would name the wrong step - the one
+    thing a forensics tool must not do.
     """
 
     EXTRACTION_HALLUCINATION = "extraction_hallucination"

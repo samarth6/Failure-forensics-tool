@@ -19,8 +19,7 @@ failure verdict and the quality curve shown in the explorer::
 A step below the failure line whose own checks passed received garbage and faithfully
 passed it on: a *Propagation Error*, not an origin.
 
-The root cause is the **first significant quality drop** - the earliest candidate - as
-the brief specifies. An early version ranked by largest drop instead; a real trace showed
+The root cause is the **first significant quality drop** - the earliest candidate. An early version ranked by largest drop instead; a real trace showed
 why that is wrong: intake silently dropped the claimant's name, and extraction then
 invented "John Doe". Extraction's drop was larger, but it only happened because of
 intake's. The earliest causal failure is the origin; later ones are amplifications or

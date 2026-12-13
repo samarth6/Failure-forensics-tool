@@ -113,7 +113,7 @@ q_out(step) = q_in(step) × local_quality(step)
 ```
 
 A step whose own checks failed is a candidate. The root cause is the **earliest**
-candidate, the brief's "first significant quality drop". A low-quality step whose own
+candidate, the **first significant quality drop**. A low-quality step whose own
 checks passed inherited the damage: a **propagation error**, not an origin.
 
 ### 3. Diagnoses are tested, not asserted
@@ -149,7 +149,7 @@ plus code-checked assertions such as `normalized_text keeps 'Nadia Osei'` or
 **and** the bad output fails at least one. Re-running a case costs one model call, or
 none, from cache.
 
-### Deliberate deviations from the brief
+### Deliberate design decisions
 
 - **OpenTelemetry is a bridge, not the store.** Span attributes suit small primitives;
   the analyzer needs multi-KB prompts and payloads. The Pydantic trace model is the
