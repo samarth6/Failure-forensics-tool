@@ -110,3 +110,25 @@ def test_prompt_carries_the_code_computed_band():
 
 def test_clean_trace_is_still_clean_for_truth():
     assert not label(build_trace(), _key()).is_failure
+
+
+def test_truth_labels_summary_only_hallucination():
+    trace = build_trace(summary_body="Maria Okafor reports a fire on 2024-03-14 under policy POL-44821, claiming $4,500.00. Reference POL-99999.")
+    truth = label(trace, _key())
+    assert truth.root_step == StepName.SUMMARIZATION
+    assert truth.category == FailureCategory.SUMMARY_HALLUCINATION
+    assert StepName.SUMMARIZATION in truth.failed_steps
+
+
+def test_truth_labels_summary_only_omission():
+    trace = build_trace(summary_body="Maria Okafor reports a fire on 2024-03-14, claiming $4,500.00.")
+    truth = label(trace, _key())
+    assert truth.root_step == StepName.SUMMARIZATION
+    assert truth.category == FailureCategory.CONTEXT_LOSS
+
+
+def test_truth_does_not_count_propagated_wrong_policy_as_summary_failure():
+    trace = build_trace(fields={"policy_number": "POL-99999"})
+    truth = label(trace, _key())
+    assert truth.root_step == StepName.EXTRACTION
+    assert StepName.SUMMARIZATION not in truth.failed_steps
