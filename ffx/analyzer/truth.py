@@ -16,7 +16,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from ffx.analyzer.grounding import FIELD_KINDS, FieldKind, ground, values_equal
+from ffx.analyzer.grounding import FIELD_KINDS, FieldKind, find_amounts, find_dates, find_identifiers, ground, values_equal
 from ffx.models import AnswerKey, FailureCategory, StepName
 from ffx.analyzer.signals import prompt_overflowed
 from ffx.tracing.span import SpanStatus, Trace, is_infrastructure_error, is_model_abort
@@ -104,6 +104,29 @@ def label(trace: Trace, key: AnswerKey) -> TruthLabel:
         sev = classification.output_payload.get("severity")
         if sev != key.severity.value:
             fail(StepName.CLASSIFICATION, FailureCategory.MISCLASSIFICATION, f"severity={sev}, truth {key.severity.value}")
+
+    summary = trace.span(StepName.SUMMARIZATION)
+    if summary is not None and summary.output_payload and not summary.spliced:
+        output = summary.output_payload
+        text = "\n".join([output.get("headline", ""), output.get("body", ""), *(output.get("key_facts") or [])])
+        received = summary.input_payload.get("fields", {})
+        for field in ("claimant_name", "policy_number", "date_of_loss", "reported_amount"):
+            expected = getattr(key, field)
+            incoming = received.get(field, "")
+            kind = FIELD_KINDS[field]
+            if expected and incoming and values_equal(incoming, expected, kind) and not ground(expected, text, kind).grounded:
+                fail(StepName.SUMMARIZATION, FailureCategory.CONTEXT_LOSS, f"summary omitted {field}")
+
+        received_ids = [received.get("policy_number", ""), received.get("claim_number", "")]
+        for token in find_identifiers(text):
+            if not any(value and values_equal(token, value, FieldKind.IDENTIFIER) for value in received_ids):
+                fail(StepName.SUMMARIZATION, FailureCategory.SUMMARY_HALLUCINATION, f"summary invented identifier {token}")
+        for date, raw in find_dates(text):
+            if not values_equal(date.isoformat(), received.get("date_of_loss", ""), FieldKind.DATE):
+                fail(StepName.SUMMARIZATION, FailureCategory.SUMMARY_HALLUCINATION, f"summary invented date {raw}")
+        for amount, raw in find_amounts(text, money_only=True):
+            if not values_equal(str(amount), received.get("reported_amount", ""), FieldKind.AMOUNT):
+                fail(StepName.SUMMARIZATION, FailureCategory.SUMMARY_HALLUCINATION, f"summary invented amount {raw}")
 
     if not failures:
         return TruthLabel(is_failure=False)
